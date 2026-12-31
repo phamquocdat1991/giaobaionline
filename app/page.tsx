@@ -1,8 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useId, useRef, useState } from "react";
+import dynamic from "next/dynamic";
 import Image from "next/image";
-import QRCode from "qrcode";
 import { BellRing, BrainCircuit, CalendarClock, Check, CheckCircle2, ChevronRight, ClipboardCopy, Clock3, Cloud, Download, FileSpreadsheet, FileText, GraduationCap, History, KeyRound, LayoutDashboard, Link2, LoaderCircle, LogOut, Mail, Pencil, Printer, QrCode, RefreshCw, Send, Shield, Sparkles, Timer, Trash2, UploadCloud, Users, Wifi, WifiOff, X, XCircle } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -20,8 +20,12 @@ import { csvCell, localDateTimeValue, matchesStudent } from "@/lib/client-utils"
 import { validateQuizPreflight } from "@/lib/quiz-validation";
 import { MathText } from "@/components/ui/math-text";
 import { ThemeToggle } from "@/components/theme-toggle";
-import { ScoreDistributionChart } from "@/components/eduquiz/score-chart";
 import { exportQuizToDocx } from "@/lib/export-docx";
+
+const ScoreDistributionChart = dynamic(
+  () => import("@/components/eduquiz/score-chart").then((mod) => mod.ScoreDistributionChart),
+  { ssr: false },
+);
 
 const demoNames = ["Mai Bảo An", "Triệu Văn An", "Mai Văn Gia Bảo", "Ma Văn Công", "Ma Văn Cường", "Nguyễn Minh Duy", "Hoàng Gia Hân", "Lê Thu Hằng", "Trần Minh Hiếu", "Phạm Quang Huy", "Nguyễn Ngọc Lan", "Đỗ Hoàng Long", "Vũ Khánh Linh", "Trần Gia Minh", "Đặng Tuấn Nam", "Nguyễn Phương", "Hoàng Thị Quỳnh", "Lê Minh Sơn", "Trần Thanh Tâm", "Phạm Anh Thư", "Nguyễn Minh Trang", "Vũ Đức Trung", "Lê Hải Yến", "Đỗ Minh Anh", "Phạm Tuấn Anh", "Nguyễn Quốc Bảo", "Trần Ngọc Hà", "Lê Hoàng Nam", "Vũ Phương Thảo", "Đỗ Thanh Vân", "Nguyễn Bảo Vy"];
 const demoStudents: Student[] = demoNames.map((name, index) => ({ id: `demo-${index + 1}`, code: `7A${String(index + 1).padStart(3, "0")}`, name }));
@@ -161,7 +165,17 @@ function QuizBuilder({ classes, quizzesCount, submissionsCount, teacherEmail, ai
   const extractedSourceText = sourceItems.filter((item) => item.text).map((item) => `--- ${item.name} ---\n${item.text}`).join("\n\n");
   const shareUrl = typeof window !== "undefined" && quizId ? `${window.location.origin}/bai-lam/${quizId}` : "";
   const qrFileName = `QR-${(topic.trim() || "bai-tap").replace(/[\\/:*?"<>|]+/g, "-")}.png`;
-  useEffect(() => { if (shareOpen && shareUrl) QRCode.toDataURL(shareUrl, { width: 260, margin: 1, color: { dark: "#1f285a", light: "#ffffff" } }).then(setQrData); }, [shareOpen, shareUrl]);
+  useEffect(() => {
+    let active = true;
+    if (shareOpen && shareUrl) {
+      void import("qrcode").then(({ default: QRCode }) =>
+        QRCode.toDataURL(shareUrl, { width: 260, margin: 1, color: { dark: "#1f285a", light: "#ffffff" } })
+      ).then((url) => {
+        if (active) setQrData(url);
+      });
+    }
+    return () => { active = false; };
+  }, [shareOpen, shareUrl]);
   function toggleBloom(level: BloomLevel) { setSelectedBloom((current) => current.includes(level) ? current.filter((item) => item !== level) : [...current, level]); }
 
   async function processOneFile(file: File): Promise<SourceItem> {

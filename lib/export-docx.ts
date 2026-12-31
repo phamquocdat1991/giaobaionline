@@ -1,19 +1,20 @@
-import {
-  Document,
-  Packer,
-  Paragraph,
-  TextRun,
-  HeadingLevel,
-  Table,
-  TableRow,
-  TableCell,
-  WidthType,
-  BorderStyle,
-  AlignmentType,
-} from "docx";
+import type { Paragraph, TableRow } from "docx";
 import type { Quiz } from "@/components/eduquiz/types";
 
 export async function exportQuizToDocx(quiz: Quiz) {
+  const {
+    Document,
+    Packer,
+    Paragraph,
+    TextRun,
+    HeadingLevel,
+    Table,
+    TableRow,
+    TableCell,
+    WidthType,
+    BorderStyle,
+    AlignmentType,
+  } = await import("docx");
   const letters = ["A", "B", "C", "D", "E", "F"];
 
   const paragraphs: Paragraph[] = [

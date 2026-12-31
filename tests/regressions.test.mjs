@@ -127,19 +127,20 @@ test('Gemini selects a model supported by the key and reads generateContent JSON
   const calls = [];
   globalThis.fetch = async (url, options) => {
     calls.push(String(url));
-    if (String(url).includes('?pageSize=')) return Response.json({ models: [{ name: 'models/gemini-2.5-flash', supportedGenerationMethods: ['generateContent'] }] });
+    if (String(url).includes('?pageSize=')) return Response.json({ models: [{ name: 'models/gemini-3.6-flash', supportedGenerationMethods: ['generateContent'] }] });
     const payload = JSON.parse(options.body);
     assert.ok(payload.contents[0].parts[0].text.includes('Phép cộng'));
     return Response.json({ candidates: [{ content: { parts: [{ text: JSON.stringify({ questions: [1, 2, 3].map((n) => ({ prompt: `Câu hỏi phép cộng số ${n}?`, level: 'Nhận biết', options: ['Đúng', 'Sai'], correctOptionId: 'A' })) }) }] } }] });
   };
   try {
-    const { POST } = await vite.ssrLoadModule('/app/api/generate/route.ts');
+    const { POST, clearModelCatalogCache } = await vite.ssrLoadModule('/app/api/generate/route.ts');
+    clearModelCatalogCache();
     const response = await POST(request({ topic: 'Phép cộng', count: 3, answerCount: 2 }, true));
     assert.equal(response.status, 200);
     const body = await response.json();
     assert.equal(body.engine, 'gemini');
     assert.equal(body.questions.length, 3);
-    assert.match(calls[1], /gemini-2\.5-flash:generateContent$/);
+    assert.match(calls[1], /gemini-3\.6-flash:generateContent$/);
     assert.ok(!calls.some((url) => url.includes('interactions')));
   } finally { globalThis.fetch = originalFetch; delete process.env.GEMINI_API_KEY; }
 });

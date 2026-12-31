@@ -60,10 +60,51 @@ export function extractJson(text: string): string {
   return text.trim();
 }
 
+class FatalGeminiError extends Error {}
+
+const DEPRECATED_GEMINI_MODEL_RE = /^gemini-3\.(?:7|5)-flash$/i;
+const MODEL_CATALOG_TTL_MS = 15 * 60 * 1000;
+const MODEL_CATALOG_MAX_ENTRIES = 50;
+const modelCatalogCache = new Map<string, { models: string[]; expiresAt: number }>();
+
+export function clearModelCatalogCache() {
+  modelCatalogCache.clear();
+}
+
+async function hashApiKey(apiKey: string): Promise<string> {
+  const bytes = new TextEncoder().encode(apiKey);
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function discoverAvailableModels(apiKey: string): Promise<string[] | null> {
+  const cacheKey = await hashApiKey(apiKey);
+  const cached = modelCatalogCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.models;
+  }
+  const listing = await fetch("https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000", {
+    headers: { "x-goog-api-key": apiKey }, signal: AbortSignal.timeout(10_000),
+  });
+  if (!listing.ok) return null;
+  const catalog = await listing.json() as { models?: Array<{ name: string; supportedGenerationMethods?: string[] }> };
+  const available = (catalog.models || [])
+    .filter((model) => model.supportedGenerationMethods?.includes("generateContent"))
+    .map((model) => model.name.replace(/^models\//, ""));
+  if (modelCatalogCache.size >= MODEL_CATALOG_MAX_ENTRIES) {
+    const oldestKey = modelCatalogCache.keys().next().value;
+    if (oldestKey) modelCatalogCache.delete(oldestKey);
+  }
+  modelCatalogCache.set(cacheKey, { models: available, expiresAt: Date.now() + MODEL_CATALOG_TTL_MS });
+  return available;
+}
+
 export function getGeminiModelCandidates(configuredModel = process.env.GEMINI_MODEL) {
   const configured = configuredModel?.trim();
-  const supportedConfiguredModel = configured && /^gemini-3(?:\.|-)/.test(configured) ? configured : null;
-  return [supportedConfiguredModel, "gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"]
+  const supportedConfiguredModel = configured && /^gemini-3(?:\.|-)/.test(configured) && !DEPRECATED_GEMINI_MODEL_RE.test(configured)
+    ? configured
+    : null;
+  return [supportedConfiguredModel, "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"]
     .filter((model): model is string => Boolean(model))
     .filter((model, index, models) => models.indexOf(model) === index);
 }
@@ -121,19 +162,12 @@ async function generateWithGemini(body: GenerateBody, count: number, answerCount
   }
 
   let candidateModels = getGeminiModelCandidates();
-  // Model availability is key-specific. Discover supported models instead of
-  // repeatedly sending requests to model names unavailable to this project.
+  // Model availability is key-specific. Discover supported models (cached by key hash)
+  // instead of repeatedly sending requests to model names unavailable to this project.
   try {
-    const listing = await fetch("https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000", {
-      headers: { "x-goog-api-key": apiKey }, signal: AbortSignal.timeout(10_000),
-    });
-    if (listing.ok) {
-      const catalog = await listing.json() as { models?: Array<{ name: string; supportedGenerationMethods?: string[] }> };
-      const available = (catalog.models || []).filter((model) => model.supportedGenerationMethods?.includes("generateContent"))
-        .map((model) => model.name.replace(/^models\//, ""));
-      const configured = process.env.GEMINI_MODEL?.trim();
-      const preferred = [configured, ...candidateModels, "gemini-2.5-flash", "gemini-2.5-flash-lite"]
-        .filter((model): model is string => !!model && available.includes(model));
+    const available = await discoverAvailableModels(apiKey);
+    if (available) {
+      const preferred = candidateModels.filter((model) => available.includes(model));
       if (preferred.length) candidateModels = [...new Set(preferred)].slice(0, 3);
     }
   } catch { /* Transient discovery failure: use the configured candidates. */ }
@@ -166,14 +200,14 @@ async function generateWithGemini(body: GenerateBody, count: number, answerCount
 
   for (const model of candidateModels) {
     try {
-      const modelTimeoutMs = model.includes("lite") ? 6_000 : model.includes("3.8") ? 12_000 : 9_000;
+      const modelTimeoutMs = model.includes("lite") ? 18_000 : model.includes("3.8") ? 40_000 : 28_000;
       const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
         method: "POST",
         headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
         body: JSON.stringify({
           contents: [{ role: "user", parts }],
           systemInstruction: { parts: [{ text: systemInstruction }] },
-          generationConfig: { temperature: 0.15, maxOutputTokens: 8192, responseMimeType: "application/json", responseJsonSchema: responseSchema },
+          generationConfig: { maxOutputTokens: 8192, responseMimeType: "application/json", responseJsonSchema: responseSchema },
         }),
         signal: AbortSignal.timeout(modelTimeoutMs),
       });
@@ -186,11 +220,16 @@ async function generateWithGemini(body: GenerateBody, count: number, answerCount
       if (!response.ok) {
         lastErrorMessage = data.error?.message || `Gemini trả HTTP ${response.status} với model ${model}.`;
         console.warn(`Gemini model=${model} status=${response.status}`);
-        if ([401, 403].includes(response.status)) throw new Error("API key Gemini không hợp lệ hoặc không có quyền truy cập. Vui lòng kiểm tra cấu hình key.");
+        if ([401, 403].includes(response.status)) {
+          throw new FatalGeminiError("API key Gemini không hợp lệ hoặc không có quyền truy cập. Vui lòng kiểm tra cấu hình key.");
+        }
+        if (response.status === 400 && !/not found|not supported|unknown model/i.test(lastErrorMessage)) {
+          throw new FatalGeminiError(lastErrorMessage);
+        }
         continue;
       }
 
-      if (data.promptFeedback?.blockReason) throw new Error("Gemini từ chối xử lý tài liệu này. Vui lòng kiểm tra nội dung nguồn.");
+      if (data.promptFeedback?.blockReason) throw new FatalGeminiError("Gemini từ chối xử lý tài liệu này. Vui lòng kiểm tra nội dung nguồn.");
       const text = (data.candidates?.[0]?.content?.parts || []).filter((part) => !part.thought).map((part) => part.text || "").join("");
       if (!text) throw new Error("Gemini không trả về nội dung câu hỏi.");
       const cleaned = extractJson(text);
@@ -199,11 +238,11 @@ async function generateWithGemini(body: GenerateBody, count: number, answerCount
       const validation = validateQuestions(questions);
       if (validation.errors.length) throw new Error(validation.errors[0]);
       if (questions.length < Math.ceil(count * 0.6)) {
-        throw new Error(`AI chỉ tạo được ${questions.length}/${count} câu hỏi. Vui lòng kiểm tra lại tài liệu nguồn.`);
+        throw new FatalGeminiError(`AI chỉ tạo được ${questions.length}/${count} câu hỏi. Vui lòng kiểm tra lại tài liệu nguồn.`);
       }
       return questions;
     } catch (err) {
-      if (err instanceof Error && /chỉ tạo được|API key Gemini/.test(err.message)) throw err;
+      if (err instanceof FatalGeminiError) throw err;
       lastErrorMessage = err instanceof Error ? err.message : String(err);
       continue;
     }
