@@ -18,9 +18,13 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import type { BloomLevel, Classroom, Question, Quiz, Student, Submission } from "@/components/eduquiz/types";
 import { csvCell, localDateTimeValue, matchesStudent } from "@/lib/client-utils";
 import { validateQuizPreflight } from "@/lib/quiz-validation";
-import { MathText } from "@/components/ui/math-text";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { exportQuizToDocx } from "@/lib/export-docx";
+
+const MathText = dynamic(
+  () => import("@/components/ui/math-text").then((mod) => mod.MathText),
+  { ssr: false },
+);
 
 const ScoreDistributionChart = dynamic(
   () => import("@/components/eduquiz/score-chart").then((mod) => mod.ScoreDistributionChart),
